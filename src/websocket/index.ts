@@ -165,13 +165,13 @@ export default class VueWebSocket {
         }
     }
 
-    disconnect(){
+    disconnect(notifyUser = true){
         if(this.ws){
             console.log("disconnect close ws")
             this.ws.close();
             this.ws.onclose = null;
         }
-        this.errorHandler(true,"网络断开，飞享服务链接关闭")
+        if(notifyUser) this.errorHandler(true,"网络断开，飞享服务链接关闭")
         this.sendAction("setOnlineStatus", false);
         if(this.pingIntervalId){
             clearInterval(this.pingIntervalId);
@@ -182,6 +182,19 @@ export default class VueWebSocket {
             clearTimeout(this.timeoutId)
             this.timeoutId = null;
         }
+    }
+
+    destroy(){
+        this.userDisconnect = true;
+        this.disconnect(false);
+        if(this.ws){
+            this.ws.onmessage = null;
+            this.ws.onerror = null;
+            this.ws.onopen = null;
+        }
+        for(const handler of this.handlerList) handler.destroy?.();
+        this.handlerList = [];
+        this.storeDispatcher = () => {};
     }
 
     reconnect(event){
@@ -228,7 +241,7 @@ export default class VueWebSocket {
      * 分发vuex action
      */
     sendAction(type,data){
-        this.storeDispatcher(type,data);
+        return this.storeDispatcher(type,data);
     }
 
     initHandlerList(){

@@ -27,7 +27,7 @@ export default class ConnectAckHandler extends AbstractMessageHandler{
         //好友请求信息
         this.vueWebsocket.getFriendRequest(LocalStore.getFriendRequestVersion());
         //初始拉取消息列表
-        this.vueWebsocket.pullMessage(lastMessageSeq,0,0,LocalStore.getSendMessageCount());
-        LocalStore.setLastMessageSeq(connectAcceptedMessage.messageHead);
+        // 从最后成功落盘的游标补拉；发送计数不能证明中间的消息已经收到。
+        this.vueWebsocket.pullMessage(lastMessageSeq,0,0);
     }
 }
