@@ -13,6 +13,7 @@ export const useUIStore = defineStore('ui', () => {
   const firstLogin = ref(false)
   const appHeight = ref(638)
   const visibilityState = ref('visible')
+  const windowFocused = ref(true)
   const showChatBox = ref(false)
   const showAudioBox = ref(false)
   const showSearchFriendDialog = ref(false)
@@ -110,6 +111,9 @@ export const useUIStore = defineStore('ui', () => {
       _notify = new Notify({ effect: 'flash', interval: 500, audio: { file: ['audio/notify.mp3'] } })
       _inCommingNotify = new Notify({ audio: { file: ['audio/incoming_call_ring.mp3'] } })
       _outGoingNotify = new Notify({ audio: { file: ['audio/outgoing_call_ring.mp3'] } })
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        Notification.requestPermission()?.catch?.(() => {})
+      }
     } catch (e) {
       console.warn('Notify init failed', e)
     }
@@ -140,7 +144,19 @@ export const useUIStore = defineStore('ui', () => {
   function setOnlineStatus(status: boolean) { onlineStatus.value = status }
   function setFirstLogin(val: boolean) { firstLogin.value = val }
   function visibilityChange(state: string) { visibilityState.value = state }
-  function playMsgNotify() { try { _notify?.player?.() } catch (e) {} }
+  function setWindowFocused(focused: boolean) { windowFocused.value = focused }
+  // visibilitychange 只反映标签页是否被切走/最小化；窗口失焦（切到其他应用但页面仍可见）
+  // 不会触发，需结合 window focus/blur 判断用户是否真正在看
+  const isAppVisible = computed(() => visibilityState.value === 'visible' && windowFocused.value)
+  function playMsgNotify(title?: string, body?: string) {
+    try { _notify?.player?.() } catch (e) {}
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && title) {
+      try {
+        const n = new Notification(title, { body, silent: true })
+        n.onclick = () => { window.focus(); n.close() }
+      } catch (e) {}
+    }
+  }
 
   function updateUserInfos(infos: any[]) {
     const authStore = useAuthStore()
@@ -195,7 +211,7 @@ export const useUIStore = defineStore('ui', () => {
     if (protoMessage.conversationType === 0) {
       vueSocket?.uploadDeliveryReport(Date.now(), protoMessage.target)
     }
-    if (convStore.selectTarget === protoMessage.target && visibilityState.value === 'visible') {
+    if (convStore.selectTarget === protoMessage.target && isAppVisible.value) {
       const tos = protoMessage.conversationType === 1
         ? groupStore.groupSendMessageUserMap.get(protoMessage.target)
         : undefined
@@ -215,14 +231,14 @@ export const useUIStore = defineStore('ui', () => {
   watch(stateMessageReports, val => LocalStore.setMessageReports(val), { deep: true })
 
   return {
-    onlineStatus, firstLogin, appHeight, visibilityState,
+    onlineStatus, firstLogin, appHeight, visibilityState, windowFocused, isAppVisible,
     showChatBox, showAudioBox, showSearchFriendDialog, showCreateGroupDialog,
     showRelayMessageDialog, showGroupCallVideoDialog, showGroupInfo,
     showMessageRightMenu, currentRightMenuMessage, waitUserIds,
     emptyMessage, isWinMaxed, stateMessageReports, groupCallMembers,
     minuteTick, userInfoList, emojis, unreadTotalCount,
     currentAudioMessageId,
-    initNotify, setVueSocket, setOnlineStatus, setFirstLogin, visibilityChange,
+    initNotify, setVueSocket, setOnlineStatus, setFirstLogin, visibilityChange, setWindowFocused,
     updateUserInfos, addMessageReport, uploadReport, playMsgNotify,
     playAudio, stopAudio, reset,
   }

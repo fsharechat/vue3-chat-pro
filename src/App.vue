@@ -1,12 +1,27 @@
 <script setup lang="ts">
 import { darkTheme } from 'naive-ui'
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { useThemeStore } from '@/stores/useThemeStore'
 
 const themeStore = useThemeStore()
 const theme = computed(() => themeStore.isDark ? darkTheme : null)
 
-onMounted(() => themeStore.init())
+// 兜底：文件被拖到落区之外时，阻止浏览器离开应用、直接打开该文件
+function preventWindowFileDrop(e: DragEvent): void {
+  if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return
+  e.preventDefault()
+}
+
+onMounted(() => {
+  themeStore.init()
+  window.addEventListener('dragover', preventWindowFileDrop)
+  window.addEventListener('drop', preventWindowFileDrop)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('dragover', preventWindowFileDrop)
+  window.removeEventListener('drop', preventWindowFileDrop)
+})
 </script>
 
 <template>

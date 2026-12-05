@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch, onMounted } from 'vue'
+import { fitImageBox } from './imageBox'
+import { useMessage, useDialog } from 'naive-ui'
+import { dlStateCache } from './fileDownloadStates'
+import { imgStateCache } from './imageStateCache'
 import type { ProtoMessage } from '@/types'
 import { storeToRefs } from 'pinia'
 import { useUIStore } from '@/stores/useUIStore'
@@ -14,6 +18,9 @@ import LocationMessage from './LocationMessage.vue'
 import MessageConfig from '@/websocket/message/messageConfig'
 import TimeUtils from '@/websocket/utils/timeUtils'
 import Utils from '@/websocket/utils/utils'
+import FscMessage from '@/websocket/message/FscMessage'
+import webSocketClient from '@/websocket/websocketcli'
+import { callRecordText } from '@/webrtc/callRecordText'
 
 const props = defineProps<{
   message: ProtoMessage
@@ -23,6 +30,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'contextmenu', event: MouseEvent): void
   (e: 'avatar-click', userId: string, x: number, y: number): void
+  (e: 'image-click', message: ProtoMessage): void
 }>()
 
 const uiStore = useUIStore()
@@ -31,11 +39,16 @@ const groupStore = useGroupStore()
 const msgStore = useMessageStore()
 const transcriptStore = useTranscriptStore()
 const { entries: transcripts, autoTranscribe } = storeToRefs(transcriptStore)
+const nMessage = useMessage()
+const dialog = useDialog()
 const { userInfoList, stateMessageReports, emojis, minuteTick } = storeToRefs(uiStore)
 const { isSingleConversation } = storeToRefs(convStore)
 const { currentGroupMemberCount } = storeToRefs(groupStore)
+const { fileDownloadStatus } = storeToRefs(msgStore)
 
 const isSelf = computed(() => props.message.direction === 0)
+const isSending    = computed(() => props.message.status === 0) // MessageStatus.Sending
+const isSendFailed = computed(() => props.message.status === 2) // MessageStatus.SendFailure
 
 const isNotification = computed(() => props.message.content.type >= 80 && props.message.content.type <= 117)
 const isRecallNotification = computed(() => props.message.content.type === 84)
@@ -85,7 +98,16 @@ const voipText = computed(() => {
   if (!isVoip.value) return ''
   try {
     const mc = MessageConfig.convert2MessageContent(props.message.from, props.message.content) as any
-    return mc?.digest?.() ?? '[语音通话]'
+    if (!mc) return '[语音通话]'
+    // 单聊通话记录显示结束状态；群聊多人通话拿到 null，回退到摘要
+    const record = callRecordText({
+      conversationType: props.message.conversationType,
+      contentType: props.message.content.type,
+      status: mc.status,
+      connectTime: mc.connectTime,
+      endTime: mc.endTime
+    })
+    return record ?? (mc.digest?.() ?? '[语音通话]')
   } catch { return '[语音通话]' }
 })
 
@@ -98,6 +120,52 @@ const thumbnailSrc = computed(() => {
   const b = props.message.content.binaryContent
   return b ? `data:image/png;base64,${b}` : ''
 })
+
+// 从缓存恢复(虚拟列表重挂场景);有缓存说明此前已进入过视口
+const cachedImg = imgStateCache.get(props.message.messageId)
+const hasBecomeVisible = ref(!!cachedImg)
+const upgradedSrc = ref(cachedImg?.upgradedSrc ?? '')
+
+// 首次(缩略图)加载后锁定显示框;原图稍后到达时框不再变化
+const imgBox = ref<{ w: number; h: number } | null>(cachedImg?.box ?? null)
+const imageImgProps = computed(() => {
+  const base = 'border-radius:4px;display:block'
+  if (imgBox.value) {
+    return { style: `width:${imgBox.value.w}px;height:${imgBox.value.h}px;object-fit:cover;${base}` }
+  }
+  return { style: `max-width:200px;max-height:200px;width:auto;height:auto;${base}` }
+})
+
+function persistImgState() {
+  imgStateCache.set(props.message.messageId, { box: imgBox.value, upgradedSrc: upgradedSrc.value })
+}
+
+function onThumbnailLoad(e?: Event) {
+  const img = e?.target as HTMLImageElement | undefined
+  if (!imgBox.value && img?.naturalWidth) {
+    imgBox.value = fitImageBox(img.naturalWidth, img.naturalHeight)
+    persistImgState()
+  }
+  hasBecomeVisible.value = true
+}
+
+watch(
+  [hasBecomeVisible, () => props.message.content.remoteMediaUrl],
+  ([visible, url]) => {
+    if (!visible || !thumbnailSrc.value || !url || upgradedSrc.value === url) return
+    const img = new Image()
+    img.onload = () => {
+      upgradedSrc.value = url
+      persistImgState()
+    }
+    img.src = url
+  },
+  { immediate: true }
+)
+
+const bubbleImageSrc = computed(() =>
+  upgradedSrc.value || thumbnailSrc.value || props.message.content.remoteMediaUrl
+)
 
 const audioInfo = computed(() => {
   try {
@@ -171,6 +239,105 @@ function transcribe() {
   msgStore.markPlayed(props.message.messageId)
   transcriptStore.request(props.message.messageUid)
 }
+
+function resendMessage() {
+  // 文件上传失败：没有 remotePath，无法仅靠 WebSocket 重发，弹框引导用户重新选择
+  if (isFile.value && !fileInfo.value.url) {
+    dialog.warning({
+      title: '文件发送失败',
+      content: '文件上传未成功，需要重新选择文件发送。点击确定将删除此消息。',
+      positiveText: '确定',
+      negativeText: '取消',
+      onPositiveClick: () => {
+        msgStore.deleteMessage(props.message.messageId)
+      }
+    })
+    return
+  }
+  msgStore.updateMessageStatus({ messageId: props.message.messageId, status: 0 })
+  const fscMsg = FscMessage.convertFromProtomessage(props.message)
+  ;(webSocketClient as any)._instance?.sendMessage(fscMsg)
+}
+
+// SVG 环形进度参数：r=9，圆心(14,14)，周长≈56.55
+const CIRC = 2 * Math.PI * 9
+
+// 上传进度：来自 msgStore.fileDownloadStatus（发送文件时由 MessageInput 写入）
+const uploadState = computed(() => fileDownloadStatus.value.find((f: any) => f.messageId === props.message.messageId))
+const isUploading = computed(() => uploadState.value?.downloadStatus === 1)
+const uploadPercent = computed(() => uploadState.value?.downloadPercent ?? 0)
+const uploadStrokeDashoffset = computed(() => CIRC * (1 - uploadPercent.value / 100))
+
+const downloadStatus = ref<'idle' | 'downloading' | 'done'>('idle')
+const downloadPercent = ref(0)
+const strokeDashoffset = computed(() => CIRC * (1 - downloadPercent.value / 100))
+
+// 挂载时从持久缓存恢复状态（切换会话重新挂载时生效）
+onMounted(() => {
+  const cached = dlStateCache.get(props.message.messageId)
+  if (cached) {
+    downloadStatus.value = cached.status
+    downloadPercent.value = cached.percent
+  }
+})
+
+function setDl(status: 'idle' | 'downloading' | 'done', percent = downloadPercent.value) {
+  downloadStatus.value = status
+  downloadPercent.value = percent
+  dlStateCache.set(props.message.messageId, { status, percent })
+}
+
+function saveBlob(blob: Blob, name: string) {
+  const href = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = href
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(href), 1000)
+}
+
+// 跨域拿不到响应体（存储未开 CORS）时退化为浏览器直接下载，不显示进度
+function fallbackDownload(url: string, name: string) {
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.target = '_blank'
+  a.rel = 'noopener'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
+async function downloadFile() {
+  const url = fileInfo.value.url
+  if (!url || downloadStatus.value === 'downloading') return
+
+  const name = fileInfo.value.name || url.split('/').pop() || 'download'
+  setDl('downloading', 0)
+  try {
+    const resp = await fetch(url)
+    if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`)
+    const total = Number(resp.headers.get('Content-Length')) || 0
+    const reader = resp.body.getReader()
+    const chunks: Uint8Array[] = []
+    let received = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      chunks.push(value)
+      received += value.length
+      if (total > 0) setDl('downloading', Math.min(99, Math.round((received / total) * 100)))
+    }
+    saveBlob(new Blob(chunks as BlobPart[]), name)
+    setDl('done', 100)
+  } catch (e) {
+    console.warn('文件下载失败，改用浏览器直接下载', e)
+    setDl('idle', 0)
+    fallbackDownload(url, name)
+  }
+}
 </script>
 
 <template>
@@ -190,13 +357,29 @@ function transcribe() {
       <div v-if="!isSingleConversation && !isSelf" class="sender-name">{{ senderName }}</div>
       <div class="bubble-meta" :class="{ self: isSelf }">
         <div v-if="isSelf" class="read-status">
-          <span v-if="messageStatus === 2" class="read">已读</span>
-          <span v-else-if="messageStatus === 1" class="delivered">已送达</span>
-          <span v-else-if="messageStatus === 3" class="unread">未读</span>
-          <span v-else-if="messageStatus === 4" :class="readCountText === '全部已读' ? 'read' : 'unread'">{{ readCountText }}</span>
+          <!-- 发送中：转圈 -->
+          <span v-if="isSending" class="sending-spin" title="发送中">
+            <svg viewBox="0 0 16 16" width="14" height="14">
+              <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="28" stroke-dashoffset="10" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <!-- 发送失败：红点，点击重试 -->
+          <span v-else-if="isSendFailed" class="send-fail" title="发送失败，点击重试" @click.stop="resendMessage">
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor">
+              <circle cx="8" cy="8" r="8"/>
+              <text x="8" y="12" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">!</text>
+            </svg>
+          </span>
+          <!-- 发送成功：正常已读/送达/未读 -->
+          <template v-else>
+            <span v-if="messageStatus === 2" class="read">已读</span>
+            <span v-else-if="messageStatus === 1" class="delivered">已送达</span>
+            <span v-else-if="messageStatus === 3" class="unread">未读</span>
+            <span v-else-if="messageStatus === 4" :class="readCountText === '全部已读' ? 'read' : 'unread'">{{ readCountText }}</span>
+          </template>
         </div>
         <div class="bubble" :class="{ 'bubble-self': isSelf, 'bubble-other': !isSelf }">
-          <MarkdownText v-if="isText" :content="textContent" :streaming="!!(message as any).streaming" :emojis="emojis" />
+          <MarkdownText v-if="isText" :content="textContent" :streaming="!!(message as any).streaming" :message-id="message.messageId" :emojis="emojis" />
           <div v-else-if="isAudio" class="audio-msg" :style="{ width: audioMsgWidth }" @click="toggleAudio">
             <span class="audio-duration">{{ audioInfo.duration }}"</span>
             <div class="audio-icon" :class="{ playing: isAudioPlaying }">
@@ -205,18 +388,40 @@ function transcribe() {
               <span class="bar"></span>
             </div>
           </div>
-          <n-image v-else-if="isImage"
-            :src="thumbnailSrc || message.content.remoteMediaUrl"
-            :preview-src="message.content.remoteMediaUrl ?? thumbnailSrc"
-            width="160" style="border-radius:4px;display:block"
-          />
+          <div v-else-if="isImage" class="img-msg" @click.stop="emit('image-click', message)">
+            <n-image
+              :src="bubbleImageSrc"
+              :img-props="imageImgProps"
+              preview-disabled
+              @load="onThumbnailLoad"
+            />
+          </div>
           <div v-else-if="isFile" class="file-msg">
             <div class="file-icon"></div>
             <div class="file-info">
               <p class="file-name">{{ fileInfo.name }}</p>
               <p class="file-size">{{ fileInfo.size }}</p>
             </div>
-            <a v-if="fileInfo.url" :href="fileInfo.url" target="_blank" class="file-download" title="下载"></a>
+            <!-- 上传进度（发送中，url 尚未写入） -->
+            <span v-if="isUploading" class="file-download downloading" title="上传中">
+              <svg class="dl-progress" viewBox="0 0 28 28">
+                <circle class="dl-track" cx="14" cy="14" r="9" />
+                <circle class="dl-fill" cx="14" cy="14" r="9"
+                  :stroke-dasharray="CIRC"
+                  :stroke-dashoffset="uploadStrokeDashoffset" />
+              </svg>
+            </span>
+            <!-- 下载按钮（接收方或已发送完成） -->
+            <span v-else-if="fileInfo.url" class="file-download" :class="downloadStatus" :title="downloadStatus === 'done' ? '已下载' : '下载'" @click.stop="downloadFile">
+              <svg v-if="downloadStatus === 'downloading'" class="dl-progress" viewBox="0 0 28 28">
+                <circle class="dl-track" cx="14" cy="14" r="9" />
+                <circle class="dl-fill" cx="14" cy="14" r="9"
+                  :stroke-dasharray="CIRC"
+                  :stroke-dashoffset="strokeDashoffset" />
+              </svg>
+              <span v-else-if="downloadStatus === 'done'" class="dl-done">✓</span>
+              <span v-else class="dl-arrow">↓</span>
+            </span>
           </div>
           <video v-else-if="isVideo"
             :src="message.content.remoteMediaUrl"
@@ -273,6 +478,9 @@ function transcribe() {
   margin: 4px 20px;
   font-size: 11.5px;
   color: var(--text-muted);
+  /* 视口外跳过渲染与布局,只按记忆尺寸(首次为 60px 估值)占位,解决超长消息会话切换卡顿 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 60px;
 }
 .notification-bar span {
   background: var(--bg-elevated);
@@ -289,8 +497,10 @@ function transcribe() {
   padding: 2px 20px;
   gap: 10px;
   transition: background var(--dur-fast);
+  /* 视口外跳过渲染与布局,只按记忆尺寸(首次为 60px 估值)占位,解决超长消息会话切换卡顿 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 60px;
 }
-.message-row:hover { background: rgba(255,255,255,0.015); }
 .message-row.self { flex-direction: row-reverse; }
 
 .avatar-btn {
@@ -333,6 +543,18 @@ function transcribe() {
 .read     { color: var(--text-muted); }
 .delivered{ color: var(--text-muted); }
 .unread   { color: var(--color-online); }
+.sending-spin {
+  color: var(--text-muted);
+  display: flex; align-items: center;
+}
+.sending-spin svg {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+.send-fail { color: var(--danger); display: flex; align-items: center; cursor: pointer; }
 
 /* Bubble */
 .bubble {
@@ -361,6 +583,8 @@ function transcribe() {
   word-break: break-all;
 }
 
+.img-msg { cursor: zoom-in; }
+
 /* Audio */
 .audio-msg {
   display: flex; align-items: center; justify-content: space-between;
@@ -386,7 +610,6 @@ function transcribe() {
   from { height: 3px; opacity: 0.5; }
   to   { height: 14px; opacity: 1; }
 }
-.bubble-other .audio-icon .bar { background: var(--text-secondary); }
 .voice-side { display: flex; align-items: center; gap: 8px; align-self: center; }
 .voice-dot {
   width: 8px; height: 8px; border-radius: 50%;
@@ -410,6 +633,7 @@ function transcribe() {
 .voice-transcript.self { align-self: flex-end; }
 .vt-muted { color: var(--text-muted); }
 .vt-error { color: var(--danger); cursor: pointer; }
+.bubble-other .audio-icon .bar { background: var(--text-secondary); }
 
 /* File */
 .file-msg {
@@ -432,11 +656,24 @@ function transcribe() {
   width: 28px; height: 28px; border-radius: var(--radius-sm);
   background: rgba(255,255,255,0.1); flex-shrink: 0;
   display: flex; align-items: center; justify-content: center;
-  text-decoration: none; color: rgba(255,255,255,0.7);
+  color: rgba(255,255,255,0.7); cursor: pointer;
   transition: background var(--dur-fast);
 }
-.file-download:hover { background: rgba(255,255,255,0.2); }
-.file-download::after { content: '↓'; font-size: 14px; font-weight: 600; }
+.file-download:hover:not(.downloading) { background: rgba(255,255,255,0.2); }
+.file-download.downloading { cursor: default; }
+.file-download.done { background: rgba(99,241,130,0.15); color: #6df590; }
+.dl-arrow { font-size: 14px; font-weight: 600; }
+.dl-done { font-size: 14px; font-weight: 700; }
+.dl-progress { width: 24px; height: 24px; }
+.dl-track {
+  fill: none; stroke: rgba(255,255,255,0.15); stroke-width: 2;
+}
+.dl-fill {
+  fill: none; stroke: rgba(255,255,255,0.8); stroke-width: 2;
+  stroke-linecap: round;
+  transform: rotate(-90deg); transform-origin: 50% 50%;
+  transition: stroke-dashoffset 0.2s linear;
+}
 
 /* 接收方气泡（浅色背景）颜色覆盖 */
 .bubble-other .file-size { color: var(--text-muted); }
@@ -445,7 +682,10 @@ function transcribe() {
   color: var(--text-secondary);
   border: 1px solid var(--border);
 }
-.bubble-other .file-download:hover { background: var(--bg-tertiary); }
+.bubble-other .file-download:hover:not(.downloading) { background: var(--bg-tertiary); }
+.bubble-other .file-download.done { background: rgba(99,241,130,0.12); color: #4caf72; border-color: #4caf72; }
+.bubble-other .dl-track { stroke: var(--border); }
+.bubble-other .dl-fill { stroke: var(--text-secondary); }
 .bubble-other .audio-icon { color: var(--text-secondary); }
 .bubble-other .unknown-msg { color: var(--text-muted); font-style: italic; }
 

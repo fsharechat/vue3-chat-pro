@@ -6,6 +6,7 @@ import { useConversationStore } from './useConversationStore'
 import { useMessageStore } from './useMessageStore'
 import { useFriendStore } from './useFriendStore'
 import { useGroupStore } from './useGroupStore'
+import { useUserSettingStore } from '@/stores/useUserSettingStore'
 import { useUIStore } from './useUIStore'
 import { useTranscriptStore } from './useTranscriptStore'
 import VueWebSocket from '@/websocket/index'
@@ -28,6 +29,7 @@ export const useAuthStore = defineStore('auth', () => {
     const friendStore = useFriendStore()
     const groupStore = useGroupStore()
     const uiStore = useUIStore()
+    const userSettingStore = useUserSettingStore()
 
     const dispatcher: StoreDispatcher = (action, data) => {
       const map: Record<string, () => void | Promise<void>> = {
@@ -58,6 +60,7 @@ export const useAuthStore = defineStore('auth', () => {
         appendStreamingContent:   () => messageStore.appendStreamingContent(data),
         syncGroupInfos:           () => conversationStore.syncGroupInfos(),
         syncUserInfos:            () => conversationStore.syncUserInfos(),
+        applyUserSettings:        () => { userSettingStore.applyEntries(data); conversationStore.projectUserSettings() },
       }
       const handler = map[action]
       if (handler) return handler()
@@ -71,7 +74,12 @@ export const useAuthStore = defineStore('auth', () => {
     uiStore.initNotify()
 
     const convs = LocalStore.getConversations()
-    if (convs) conversationStore.conversations = convs
+    // conversations 缓存与 user_settings 缓存是两份独立的 localStorage 持久化，重启后可能不一致，
+    // 用已落盘的最新设置表重新投影一遍会话缓存，纠正漂移
+    if (convs) {
+      conversationStore.conversations = convs
+      conversationStore.projectUserSettings()
+    }
     const msgs = LocalStore.getMessages()
     messageStore.hydrateMessages(msgs ?? [])
     const target = LocalStore.getSelectTarget()
@@ -109,6 +117,8 @@ export const useAuthStore = defineStore('auth', () => {
     friendStore.reset()
     groupStore.reset()
     uiStore.reset()
+    // 设置与 version 必须同时清空，否则下个账号会误判为无需拉取设置
+    useUserSettingStore().clearAll()
     useTranscriptStore().reset()
   }
 

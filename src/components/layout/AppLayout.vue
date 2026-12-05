@@ -16,6 +16,8 @@ const groupCallStore = useGroupCallStore()
 const message = useMessage()
 
 function onVisibility() { uiStore.visibilityChange(document.visibilityState) }
+function onFocus() { uiStore.setWindowFocused(true) }
+function onBlur() { uiStore.setWindowFocused(false) }
 
 onMounted(() => {
   authStore.initData((isError, msg) => {
@@ -23,9 +25,15 @@ onMounted(() => {
     else message.info(msg)
   })
   document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('focus', onFocus)
+  window.addEventListener('blur', onBlur)
 })
 
-onUnmounted(() => document.removeEventListener('visibilitychange', onVisibility))
+onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibility)
+  window.removeEventListener('focus', onFocus)
+  window.removeEventListener('blur', onBlur)
+})
 </script>
 
 <template>

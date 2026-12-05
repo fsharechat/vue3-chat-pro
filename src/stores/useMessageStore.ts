@@ -15,6 +15,7 @@ import MessageContentType from '@/websocket/message/messageContentType'
 import webSocketClient from '@/websocket/websocketcli'
 import Conversation from '@/websocket/model/conversation'
 import WsProtoMessage from '@/websocket/message/protomessage'
+import { CALL_STATUS_CONNECTED, CALL_STATUS_ENDED } from '@/webrtc/callRecordText'
 
 // 语音「已播放」上线前本地已有的他人语音都是 Unread，首次加载时一次性置为 Played，避免升级后满屏红点
 const VOICE_PLAYED_MIGRATION_KEY = 'voice-played-migrated-v1'
@@ -34,16 +35,13 @@ function isIncomingVoice(m: ProtoMessage) {
 }
 
 /**
- * 新插入的他人语音：全量拉取（firstLogin）期间的历史语音直接标已播放，避免满屏红点；
- * 实时收到的交给自动转文字队列（开关判断在 enqueueAuto 内）。
+ * 新插入一条消息后的语音处理：他人语音在 firstLogin 全量拉取期间是历史消息，直接置为已播放避免满屏红点；
+ * 否则是实时收到的，交给自动转文字队列（开关判断在 enqueueAuto 内）。
  */
-function onVoiceInserted(m: ProtoMessage) {
+function onIncomingInserted(m: ProtoMessage) {
   if (!isIncomingVoice(m)) return
-  if (useUIStore().firstLogin) {
-    m.status = MessageStatus.Played
-  } else {
-    useTranscriptStore().enqueueAuto(m.messageUid)
-  }
+  if (useUIStore().firstLogin) m.status = MessageStatus.Played
+  else useTranscriptStore().enqueueAuto(m.messageUid)
 }
 
 export const useMessageStore = defineStore('message', () => {
@@ -95,10 +93,9 @@ export const useMessageStore = defineStore('message', () => {
         if (!existing) {
           if (chat.protoMessages.length > CONVERSATION_MAX_MESSAGE_SIZE) {
             chat.protoMessages.splice(0, chat.protoMessages.length - CONVERSATION_MAX_MESSAGE_SIZE)
-            convStore.isLoadRemoteMessage = false
           }
           chat.protoMessages.push(protoMessage)
-          onVoiceInserted(protoMessage)
+          onIncomingInserted(protoMessage)
           // 收到新消息（direction=1）且是当前会话，通知 MessageList 更新徽标
           if (protoMessage.direction === 1 && protoMessage.target === convStore.selectTarget) {
             triggerIncoming()
@@ -115,7 +112,7 @@ export const useMessageStore = defineStore('message', () => {
 
     if (!added) {
       messages.value.push({ target: protoMessage.target, name: '', protoMessages: [protoMessage] })
-      onVoiceInserted(protoMessage)
+      onIncomingInserted(protoMessage)
     }
 
     if (!isExist) {
@@ -132,14 +129,30 @@ export const useMessageStore = defineStore('message', () => {
       const uiStore = useUIStore()
       if (!uiStore.firstLogin && protoMessage.direction === 1) {
         const isCurrentConv = protoMessage.target === convStore.selectTarget
-        const isTabVisible = uiStore.visibilityState === 'visible'
-        // 非当前会话，或当前会话但 tab 已切走时，均累加未读
-        if (!isCurrentConv || !isTabVisible) {
+        const isAppVisible = uiStore.isAppVisible
+        // 非当前会话，或当前会话但应用不可见/未聚焦时，均累加未读
+        if (!isCurrentConv || !isAppVisible) {
           const sc = convStore.conversations.find(c => c.conversationInfo.target === protoMessage.target)
           const isSilent = sc?.conversationInfo.isSilent ?? false
           // 免打扰时不播放提示音
           if (!isSilent) {
-            uiStore.playMsgNotify()
+            const notifyTitle = sc?.name || '新消息'
+            const ct = protoMessage.content?.type
+            let notifyBody: string
+            if (ct === MessageContentType.Text || ct === MessageContentType.P_Text) {
+              notifyBody = protoMessage.content?.searchableContent || ''
+            } else if (ct === MessageContentType.Voice) {
+              notifyBody = '[语音]'
+            } else if (ct === MessageContentType.Image) {
+              notifyBody = '[图片]'
+            } else if (ct === MessageContentType.Video) {
+              notifyBody = '[视频]'
+            } else if (ct === MessageContentType.File) {
+              notifyBody = '[文件]'
+            } else {
+              notifyBody = protoMessage.content?.searchableContent || '[消息]'
+            }
+            uiStore.playMsgNotify(notifyTitle, notifyBody)
           }
           if (sc) {
             if (!sc.conversationInfo.unreadCount) sc.conversationInfo.unreadCount = new UnreadCount()
@@ -180,8 +193,6 @@ export const useMessageStore = defineStore('message', () => {
       messages.value.push(chat)
     } else if (chat.protoMessages.length > CONVERSATION_MAX_MESSAGE_SIZE) {
       chat.protoMessages.splice(0, chat.protoMessages.length - CONVERSATION_MAX_MESSAGE_SIZE)
-      // Reset so MessageList's length watcher won't try to restore historical scroll position
-      useConversationStore().isLoadRemoteMessage = false
     }
     // If a streaming virtual message is already in the list, insert the new outgoing
     // message before it so the streaming bubble stays at the bottom and remains visible.
@@ -203,6 +214,101 @@ export const useMessageStore = defineStore('message', () => {
         // 上滑加载的是历史消息，多半已在其他端听过，不显示红点
         if (isIncomingVoice(protoMessage)) protoMessage.status = MessageStatus.Played
         chat.protoMessages.unshift(protoMessage)
+      }
+    }
+  }
+
+  function deleteMessage(messageId: string) {
+    const convStore = useConversationStore()
+    const chat = messages.value.find(m => m.target === convStore.selectTarget)
+    if (!chat) return
+    const idx = chat.protoMessages.findIndex((m: any) => m.messageId === messageId)
+    if (idx !== -1) chat.protoMessages.splice(idx, 1)
+  }
+
+  function updateMessageContent(notifyMsg: any) {
+    for (const chat of messages.value) {
+      for (const msg of chat.protoMessages as any[]) {
+        if (msg.messageUid === notifyMsg.messageUid) {
+          const recall = new RecallMessageNotification(notifyMsg.fromUser, notifyMsg.messageUid)
+          msg.content = recall.encode()
+          return
+        }
+      }
+    }
+  }
+
+  function updateProtoMessageUid(update: { messageId: string; messageUid: string }) {
+    for (const chat of messages.value) {
+      for (const msg of chat.protoMessages as any[]) {
+        if (msg.messageId === update.messageId) {
+          msg.messageUid = update.messageUid
+          return
+        }
+      }
+    }
+  }
+
+  function updateMessageStatus(update: { messageId: string; status: number }) {
+    for (const chat of messages.value) {
+      for (const msg of chat.protoMessages as any[]) {
+        if (msg.messageId === update.messageId) {
+          msg.status = update.status
+          return
+        }
+      }
+    }
+  }
+
+  /**
+   * 就地更新本地通话记录的状态（Android 同款：0 未接听 / 1 通话中 / 2 已结束 /
+   * 3 已在其他设备接听）。只改本地消息，不发网络 —— 服务端存的仍是主叫发出时的
+   * 原始内容，换设备或清缓存后状态会回到初始值，这与 Android 的行为一致。
+   *
+   * patch 是增量语义：没传的字段保持原值，结束时才不会冲掉接通时刻。
+   */
+  function updateCallStatus(
+    callId: string,
+    patch: { status: number; connectTime?: number; endTime?: number }
+  ) {
+    for (const chat of messages.value) {
+      for (const msg of chat.protoMessages as any[]) {
+        // conversationType 这一条是群聊不被误伤的保险：群通话发的是同一种 CallStart
+        if (msg.conversationType !== 0) continue
+        if (msg.content?.type !== MessageContentType.VOIP_CONTENT_TYPE_START) continue
+        if (msg.content?.content !== callId) continue
+
+        const mc: any = MessageConfig.convert2MessageContent(msg.from, msg.content)
+        // decode 失败（binaryContent 缺失等）返回 null，放弃更新好过写坏消息
+        if (!mc) return
+        mc.status = patch.status
+        if (patch.connectTime !== undefined) mc.connectTime = patch.connectTime
+        if (patch.endTime !== undefined) mc.endTime = patch.endTime
+        msg.content = mc.encode()
+        return
+      }
+    }
+  }
+
+  /**
+   * 把本地缓存里卡在「通话中」(status=1) 的通话记录归一成「已结束」(status=2)。
+   * status=1 是 markCallConnected 写的瞬态，靠 endSession 收尾；但通话进行中应用
+   * 崩溃/被杀时 endSession 永远不会跑，watch(messages) 已经把这条瞬态记录原样
+   * 落了盘。只在启动回灌时兜底，运行期这条记录本就该由 endSession 自己收尾。
+   * 不动 connectTime/endTime：确实接通过，只是时长丢了，缺 endTime 时渲染成
+   * 「通话时长 00:00」，比永远显示「通话中」更诚实。
+   */
+  function normalizeStaleCallStatus(chats: StateChatMessage[]) {
+    for (const chat of chats) {
+      for (const msg of chat.protoMessages as any[]) {
+        if (msg.conversationType !== 0) continue
+        if (msg.content?.type !== MessageContentType.VOIP_CONTENT_TYPE_START) continue
+        const mc: any = MessageConfig.convert2MessageContent(msg.from, msg.content)
+        if (!mc) continue
+        if (mc.status === CALL_STATUS_CONNECTED) {
+          mc.status = CALL_STATUS_ENDED
+          msg.content = mc.encode()
+        }
       }
     }
   }
@@ -251,8 +357,14 @@ export const useMessageStore = defineStore('message', () => {
     }
   }
 
-  /** 从 localStorage 恢复消息。首次升级时把已有的他人语音一次性置为已播放 */
+  /**
+   * 应用启动回灌本地消息的唯一入口（替代直接赋值 messages.value）。
+   * 放在 store 而不是 useAuthStore 或 LocalStore：LocalStore 是纯 KV 存取，不该
+   * 懂 CallStart 的 payload 结构；useAuthStore 只做编排。这里已经是
+   * updateCallStatus 读写同一份 CallStart 编解码逻辑的地方，归一化放在一起最省心。
+   */
   function hydrateMessages(chats: StateChatMessage[]) {
+    normalizeStaleCallStatus(chats)
     if (localStorage.getItem(VOICE_PLAYED_MIGRATION_KEY) !== '1') {
       for (const chat of chats) {
         for (const m of chat.protoMessages as ProtoMessage[]) {
@@ -271,48 +383,6 @@ export const useMessageStore = defineStore('message', () => {
       if (m) {
         if (m.direction === 1) m.status = MessageStatus.Played
         return
-      }
-    }
-  }
-
-  function deleteMessage(messageId: string) {
-    const convStore = useConversationStore()
-    const chat = messages.value.find(m => m.target === convStore.selectTarget)
-    if (!chat) return
-    const idx = chat.protoMessages.findIndex((m: any) => m.messageId === messageId)
-    if (idx !== -1) chat.protoMessages.splice(idx, 1)
-  }
-
-  function updateMessageContent(notifyMsg: any) {
-    for (const chat of messages.value) {
-      for (const msg of chat.protoMessages as any[]) {
-        if (msg.messageUid === notifyMsg.messageUid) {
-          const recall = new RecallMessageNotification(notifyMsg.fromUser, notifyMsg.messageUid)
-          msg.content = recall.encode()
-          return
-        }
-      }
-    }
-  }
-
-  function updateProtoMessageUid(update: { messageId: string; messageUid: string }) {
-    for (const chat of messages.value) {
-      for (const msg of chat.protoMessages as any[]) {
-        if (msg.messageId === update.messageId) {
-          msg.messageUid = update.messageUid
-          return
-        }
-      }
-    }
-  }
-
-  function updateMessageStatus(update: { messageId: string; status: number }) {
-    for (const chat of messages.value) {
-      for (const msg of chat.protoMessages as any[]) {
-        if (msg.messageId === update.messageId) {
-          msg.status = update.status
-          return
-        }
       }
     }
   }
@@ -382,9 +452,10 @@ export const useMessageStore = defineStore('message', () => {
   return {
     messages, fileDownloadStatus, streamingMap, streamingTokenCount, pendingReplacementTargets,
     selectedChat, currentMessages,
-    addProtoMessage, preAddProtoMessage, addOldMessage, deleteMessage, hydrateMessages, markPlayed,
+    addProtoMessage, preAddProtoMessage, addOldMessage, deleteMessage,
     applyConversationGap, fillTailGap,
-    updateMessageContent, updateProtoMessageUid, updateMessageStatus,
+    updateMessageContent, updateProtoMessageUid, updateMessageStatus, updateCallStatus,
+    hydrateMessages, markPlayed,
     appendStreamingContent, setFileDownloadStatus, updateSendMessage,
     scrollBottomTrigger, triggerScrollBottom,
     incomingMsgTrigger, triggerIncoming,

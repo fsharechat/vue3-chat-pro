@@ -9,11 +9,14 @@
   --bg-overlay:    #171728;
   --bg-elevated:   #1e1e32;
   --bg-float:      #26263e;
+  /* 侧边栏图标栏：整窗最左一列，需比会话列表更「沉」一层 */
+  --bg-sidebar:    #11111e;
   /* Legacy aliases (keep for compat) */
   --bg-primary:    #0c0c16;
   --bg-secondary:  #11111e;
   --bg-tertiary:   #171728;
-  --bg-chat:       #0c0c16;
+  /* 聊天/好友详情画布：不能比侧边栏更沉，也要留出气泡(--bg-bubble-in)的抬升空间 */
+  --bg-chat:       #13131f;
 
   /* Bubble colors */
   --bg-bubble-in:  #1a1a2d;
@@ -84,6 +87,7 @@
   --bg-overlay:    #f2f2fa;
   --bg-elevated:   #eaeaf5;
   --bg-float:      #e0e0ee;
+  --bg-sidebar:    #eaeaf5;
   --bg-primary:    #f7f7fc;
   --bg-secondary:  #ffffff;
   --bg-tertiary:   #f2f2fa;
@@ -123,11 +127,12 @@
 *::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 2px; }
 
 /* ── Online pulse animation ─────────────────────────────────── */
+/* transform+opacity 只走 GPU 合成层，不触发 repaint，比 box-shadow 省 CPU/GPU */
 @keyframes pulse-online {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.5); }
-  60%       { box-shadow: 0 0 0 5px rgba(34, 197, 94, 0); }
+  0%        { transform: scale(1);   opacity: 0.55; }
+  70%, 100% { transform: scale(2.4); opacity: 0; }
 }
 @keyframes pulse-offline {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.5); }
-  60%       { box-shadow: 0 0 0 5px rgba(248, 113, 113, 0); }
+  0%        { transform: scale(1);   opacity: 0.55; }
+  70%, 100% { transform: scale(2.4); opacity: 0; }
 }
