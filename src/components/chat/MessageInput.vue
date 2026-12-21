@@ -82,11 +82,23 @@ function clearAttachments(): void {
   pendingAttachments.value = []
 }
 
-defineExpose({ addAttachments })
+function focus(): void {
+  nextTick(() => textareaRef.value?.focus())
+}
 
-// 切换会话时清除图片预览，防止误发到其他会话
+defineExpose({ addAttachments, focus })
+
+// ── 引用 ───────────────────────────────────────────────────────
+// 只在发起引用的会话里显示；切走会话即作废，防止把引用带到别的会话
+const activeQuote = computed(() => {
+  const d = msgStore.quoteDraft
+  return d && d.target === convStore.selectTarget ? d.quote : null
+})
+
+// 切换会话时清除图片预览和引用，防止误发到其他会话
 watch(() => convStore.selectTarget, () => {
   clearAttachments()
+  msgStore.clearQuoteDraft()
 })
 
 onUnmounted(() => {
@@ -228,6 +240,9 @@ async function send() {
   const list = pendingAttachments.value.slice()
   const textSnapshot = hasText ? content.value : ''
   const mentionData = hasText ? extractMentions() : null
+  // 引用只跟文本一起发；只发附件时保留引用，留给下一条文本
+  const quoteSnapshot = hasText ? activeQuote.value : null
+  if (quoteSnapshot) msgStore.clearQuoteDraft()
 
   clearAttachments()
   if (hasText) content.value = ''
@@ -247,7 +262,7 @@ async function send() {
 
   if (textSnapshot && mentionData) {
     try {
-      const mc = new TextMessageContent(textSnapshot, mentionData.mentionedType, mentionData.mentionedTargets)
+      const mc = new TextMessageContent(textSnapshot, mentionData.mentionedType, mentionData.mentionedTargets, quoteSnapshot)
       buildAndSend(mc, target)
     } catch (e) {
       console.error('Text send failed', e)
@@ -277,6 +292,11 @@ function onKeydown(e: KeyboardEvent) {
       showAtMenu.value = false
       return
     }
+  }
+  if (e.key === 'Escape' && activeQuote.value) {
+    e.preventDefault()
+    msgStore.clearQuoteDraft()
+    return
   }
   if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey) {
     e.preventDefault(); send()
@@ -465,6 +485,14 @@ function onPaste(e: ClipboardEvent) {
       </div>
     </div>
 
+    <!-- 待发送的引用 -->
+    <div v-if="activeQuote" class="quote-bar">
+      <div class="quote-bar-text" :title="`${activeQuote.userDisplayName}: ${activeQuote.digest}`">
+        {{ activeQuote.userDisplayName }}: {{ activeQuote.digest }}
+      </div>
+      <button class="quote-bar-close" title="取消引用（Esc）" @click="msgStore.clearQuoteDraft(); focus()">×</button>
+    </div>
+
     <!-- @ mention menu -->
     <Transition name="at-fade">
       <div v-if="showAtMenu" class="at-menu">
@@ -530,6 +558,37 @@ function onPaste(e: ClipboardEvent) {
   height: 100%;
   background: var(--bg-surface);
 }
+
+/* 待发送的引用 */
+.quote-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 16px 0;
+  padding: 6px 8px 6px 10px;
+  border-left: 3px solid var(--border-accent);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.quote-bar-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quote-bar-close {
+  width: 20px; height: 20px;
+  flex-shrink: 0;
+  border: none; background: transparent;
+  color: var(--text-muted); cursor: pointer;
+  border-radius: 50%;
+  font-size: 15px; line-height: 1;
+  display: flex; align-items: center; justify-content: center;
+}
+.quote-bar-close:hover { background: var(--bg-tertiary); color: var(--text-primary); }
 
 /* Toolbar */
 .toolbar {
