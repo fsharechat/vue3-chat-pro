@@ -56,6 +56,16 @@
   --shadow-lg:   0 8px 32px rgba(0,0,0,0.7);
   --shadow-glow: 0 0 20px rgba(99,102,241,0.20);
 
+  /* 弹层（对话框、菜单、名片、侧滑面板）：比主界面亮一档，外圈描边 + 阴影与底层分开 */
+  --popup-bg:             #27273a;
+  --popup-fill:           rgba(255, 255, 255, 0.07);
+  --popup-text-secondary: #b4b4cc;
+  --popup-text-muted:     #9494b4;
+  --popup-hover:          rgba(99, 102, 241, 0.38);
+  --popup-line:           rgba(255, 255, 255, 0.09);
+  --popup-line-strong:    rgba(255, 255, 255, 0.24);
+  --popup-shadow: 0 0 0 1px rgba(255,255,255,0.14), 0 6px 16px rgba(0,0,0,0.45), 0 20px 60px rgba(0,0,0,0.65);
+
   /* Radius */
   --radius-xs:   4px;
   --radius-sm:   6px;
@@ -116,6 +126,14 @@
   --shadow-md:   0 4px 16px rgba(0,0,0,0.10);
   --shadow-lg:   0 8px 32px rgba(0,0,0,0.12);
   --shadow-glow: 0 0 20px rgba(99,102,241,0.12);
+  --popup-bg:             #ffffff;
+  --popup-fill:           #f0f0f7;
+  --popup-text-secondary: #55557a;
+  --popup-text-muted:     #74749a;
+  --popup-hover:          rgba(99, 102, 241, 0.18);
+  --popup-line:           rgba(0, 0, 0, 0.08);
+  --popup-line-strong:    rgba(0, 0, 0, 0.22);
+  --popup-shadow: 0 0 0 1px rgba(0,0,0,0.10), 0 6px 16px rgba(24,24,42,0.14), 0 20px 60px rgba(24,24,42,0.30);
   --scrollbar-thumb: rgba(99,102,241,0.25);
   --scrollbar-track: transparent;
 }
@@ -125,14 +143,3 @@
 *::-webkit-scrollbar { width: 4px; height: 4px; }
 *::-webkit-scrollbar-track { background: var(--scrollbar-track); }
 *::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 2px; }
-
-/* ── Online pulse animation ─────────────────────────────────── */
-/* transform+opacity 只走 GPU 合成层，不触发 repaint，比 box-shadow 省 CPU/GPU */
-@keyframes pulse-online {
-  0%        { transform: scale(1);   opacity: 0.55; }
-  70%, 100% { transform: scale(2.4); opacity: 0; }
-}
-@keyframes pulse-offline {
-  0%        { transform: scale(1);   opacity: 0.55; }
-  70%, 100% { transform: scale(2.4); opacity: 0; }
-}

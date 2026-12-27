@@ -60,6 +60,12 @@ Vitest 使用 jsdom 环境，测试位于仓库根目录 `tests/`（镜像 `src/
 
 按业务分组：`chat/`（消息气泡、输入栏、媒体）、`conversation/`（侧边栏会话列表）、`friend/`、`group/`、`layout/`（主壳、侧边栏图标）、`common/`（关于弹窗、创建群组等）。
 
+### 弹层样式（`src/styles/popup.css`）
+
+所有弹层（对话框、菜单、名片、群信息面板）的背景、描边、阴影和 hover 统一在这里，颜色用 `variables.css` 的 `--popup-*`；新增弹层时把根类名加进去。Naive UI 的弹层由 `App.vue` 的 `themeOverrides` 引用同一组变量。PC 端有同名文件，多了 macOS 毛玻璃部分。
+
+不要加常驻的 `infinite` 动画，页面空闲时也会持续占用 GPU。
+
 ### WebRTC（`src/webrtc/`）
 
 语音/视频通话，基于 `kurento-utils`。`voipclient.ts` 处理单人通话，`groupCallClient.ts` 处理群组通话。
